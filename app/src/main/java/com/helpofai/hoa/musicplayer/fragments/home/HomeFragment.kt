@@ -31,6 +31,7 @@ import com.helpofai.hoa.appthemehelper.common.ATHToolbarActivity
 import com.helpofai.hoa.appthemehelper.util.ColorUtil
 import com.helpofai.hoa.appthemehelper.util.ToolbarContentTintHelper
 import com.helpofai.hoa.musicplayer.*
+import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdView
 import com.helpofai.hoa.musicplayer.adapter.HomeAdapter
 import com.helpofai.hoa.musicplayer.ads.AdsManager
@@ -61,6 +62,7 @@ class HomeFragment :
 
     private var _binding: HomeBinding? = null
     private val binding get() = _binding!!
+    private var suggestionsNativeAd: NativeAd? = null
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -92,9 +94,8 @@ class HomeFragment :
         setupTitle()
         colorButtons()
 
-        // Load banner ad below quick-actions
+        // Load banner ad below quick-actions (stays collapsed until an ad actually loads)
         if (AdsManager.shouldShowAds()) {
-            binding.adContainerHomeBanner.isVisible = true
             AdsManager.loadBannerAd(binding.adContainerHomeBanner, adaptive = true)
         } else {
             binding.adContainerHomeBanner.isVisible = false
@@ -260,17 +261,26 @@ class HomeFragment :
             return
         }
 
-        // Native ad in suggestions card
+        // Native ad in suggestions card (only visible once a native ad actually loads)
         if (AdsManager.shouldShowAds()) {
-            binding.suggestions.cardAd.isVisible = true
+            binding.suggestions.cardAd.isVisible = false
+            AdsManager.destroyNativeAd(suggestionsNativeAd)
+            suggestionsNativeAd = null
             AdsManager.getNativeAd(requireContext()) { nativeAd ->
-                if (_binding == null) return@getNativeAd
+                if (_binding == null) {
+                    AdsManager.destroyNativeAd(nativeAd)
+                    return@getNativeAd
+                }
                 if (nativeAd != null) {
+                    suggestionsNativeAd = nativeAd
                     val adView = LayoutInflater.from(requireContext())
                         .inflate(R.layout.ad_album_cover, binding.suggestions.adContainer, false) as NativeAdView
                     AdsManager.populateNativeAdView(nativeAd, adView)
                     binding.suggestions.adContainer.removeAllViews()
                     binding.suggestions.adContainer.addView(adView)
+                    binding.suggestions.cardAd.isVisible = true
+                } else {
+                    binding.suggestions.cardAd.isVisible = false
                 }
             }
             binding.suggestions.removeAds.setOnClickListener {
@@ -363,6 +373,8 @@ class HomeFragment :
     }
 
     override fun onDestroyView() {
+        AdsManager.destroyNativeAd(suggestionsNativeAd)
+        suggestionsNativeAd = null
         super.onDestroyView()
         _binding = null
     }

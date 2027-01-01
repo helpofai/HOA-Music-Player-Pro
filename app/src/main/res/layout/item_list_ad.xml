@@ -11,17 +11,18 @@
         android:layout_height="match_parent">
 
         <androidx.constraintlayout.widget.ConstraintLayout
+            android:id="@+id/ad_item_wrapper"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="?rectSelector"
             android:layout_marginVertical="4dp"
+            android:visibility="gone"
             tools:ignore="MissingPrefix">
 
             <FrameLayout
                 android:id="@+id/ad_container"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:minHeight="50dp"
                 app:layout_constraintBottom_toBottomOf="parent"
                 app:layout_constraintEnd_toEndOf="parent"
                 app:layout_constraintStart_toStartOf="parent"

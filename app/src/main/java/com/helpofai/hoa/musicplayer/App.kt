@@ -25,7 +25,6 @@ import com.helpofai.hoa.musicplayer.appshortcuts.DynamicShortcutManager
 import com.helpofai.hoa.musicplayer.ads.AdsManager
 import com.helpofai.hoa.musicplayer.billing.BillingManager
 import com.helpofai.hoa.musicplayer.helper.WallpaperAccentManager
-import com.google.android.gms.ads.MobileAds
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
 
@@ -63,14 +62,6 @@ class App : Application() {
         // Set Default values for now playing preferences
         // This will reduce startup time for now playing settings fragment as Preference listener of AbsSlidingMusicPanelActivity won't be called
         PreferenceManager.setDefaultValues(this, R.xml.pref_now_playing_screen, false)
-
-        MobileAds.initialize(this) {
-            AdsManager.logDiagnostics()
-            // Preload first native ad in background so it's cached when Home loads
-            if (AdsManager.shouldShowAds()) {
-                AdsManager.preloadNativeAd(this)
-            }
-        }
     }
 
     override fun onTerminate() {

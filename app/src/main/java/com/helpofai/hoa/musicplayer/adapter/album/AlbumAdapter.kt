@@ -71,9 +71,14 @@ open class AlbumAdapter(
         notifyDataSetChanged()
     }
 
+    override fun onAttachedToRecyclerView(recyclerView: androidx.recyclerview.widget.RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        AdsManager.attachFullWidthAdSpan(recyclerView, AD_TYPE)
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
         if (viewType == AD_TYPE) {
-            val view = LayoutInflater.from(activity).inflate(R.layout.item_album_card_ad, parent, false)
+            val view = LayoutInflater.from(activity).inflate(R.layout.item_list_ad, parent, false)
             return AdViewHolder(view)
         }
         val view = LayoutInflater.from(activity).inflate(itemLayoutRes, parent, false)
@@ -206,9 +211,8 @@ open class AlbumAdapter(
     }
 
     inner class AdViewHolder(itemView: View) : ViewHolder(itemView) {
-        private val adContainer: ViewGroup? = itemView.findViewById(R.id.ad_container)
         fun loadAd() {
-            adContainer?.let { AdsManager.loadBannerAd(it, adaptive = false) }
+            AdsManager.bindListBannerAd(itemView)
         }
         override fun onClick(v: View?) {}
         override fun onLongClick(v: View?): Boolean = false

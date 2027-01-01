@@ -80,10 +80,11 @@ class MainSettingsFragment : Fragment(), View.OnClickListener {
                 requireContext().goToProVersion()
             }
         }
+        if (!App.isProVersion() && AdsManager.shouldShowAds() && AdsManager.hasRewardedAdUnit()) {
+            AdsManager.loadRewardedAd(requireContext())
+        }
         binding.buyPremium.setOnClickListener {
-            if (!App.isProVersion() && AdsManager.shouldShowAds()) {
-                // Preload and show rewarded ad — user can earn a temporary Pro trial
-                AdsManager.loadRewardedAd(requireContext())
+            if (!App.isProVersion() && AdsManager.shouldShowAds() && AdsManager.isRewardedAdReady()) {
                 AdsManager.showRewardedAd(
                     requireActivity(),
                     onReward = { _, _ ->

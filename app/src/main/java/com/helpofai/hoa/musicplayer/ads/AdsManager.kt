@@ -15,10 +15,15 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
 import android.widget.TextView
-import com.helpofai.hoa.musicplayer.App
-import com.helpofai.hoa.musicplayer.BuildConfig
-import com.helpofai.hoa.musicplayer.R
-import com.google.android.gms.ads.*
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.gms.ads.AdListener
+import com.google.android.gms.ads.AdLoader
+import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
+import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.LoadAdError
+import com.google.android.gms.ads.MobileAds
 import com.google.android.gms.ads.interstitial.InterstitialAd
 import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.google.android.gms.ads.nativead.MediaView
@@ -28,67 +33,106 @@ import com.google.android.gms.ads.nativead.NativeAdView
 import com.google.android.gms.ads.rewarded.RewardItem
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+import com.google.android.ump.ConsentRequestParameters
+import com.google.android.ump.UserMessagingPlatform
+import com.helpofai.hoa.musicplayer.App
+import com.helpofai.hoa.musicplayer.BuildConfig
+import com.helpofai.hoa.musicplayer.R
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Professional Ads Manager to handle dynamic ad display.
  *
- * Supports three ad formats: Banner (adaptive & inline), Interstitial (full-screen),
- * Native (custom layout), and Rewarded (pro feature trials).
- * Pro users see zero ads.
+ * Supports Banner (adaptive & standard), Interstitial, Native, and Rewarded formats.
+ * - Debug builds ALWAYS use official Google test ad unit IDs to protect against invalid traffic.
+ * - Release builds use production IDs from BuildConfig (never silently falling back to test IDs).
+ * - Gathers UMP (GDPR/EEA) consent before initializing MobileAds.
+ * - Pro users (and users with an active rewarded trial) see zero ads.
  */
 object AdsManager {
     private const val TAG = "AdsManager"
 
-    // Production IDs are safely injected via BuildConfig from local.properties
+    // Production IDs are injected via BuildConfig from local.properties
     private val PROD_BANNER_AD_UNIT_ID = BuildConfig.ADMOB_BANNER_ID
     private val PROD_INTERSTITIAL_AD_UNIT_ID = BuildConfig.ADMOB_INTERSTITIAL_ID
     private val PROD_NATIVE_AD_UNIT_ID = BuildConfig.ADMOB_NATIVE_ID
     private val PROD_REWARDED_AD_UNIT_ID = BuildConfig.ADMOB_REWARDED_ID
 
-    // Official Google Test IDs (fallback when production IDs are not configured)
+    // Official Google Test IDs (used ONLY in debug builds)
     private const val TEST_BANNER_AD_UNIT_ID = "ca-app-pub-3940256099942544/6300978111"
     private const val TEST_INTERSTITIAL_AD_UNIT_ID = "ca-app-pub-3940256099942544/1033173712"
     private const val TEST_NATIVE_AD_UNIT_ID = "ca-app-pub-3940256099942544/2247696110"
     private const val TEST_REWARDED_AD_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
 
-    private const val BANNER_RETRY_DELAY_MS = 25_000L      // Retry failed banner after 25s
+    private const val BANNER_RETRY_DELAY_MS = 25_000L
+    private const val NATIVE_FAILURE_COOLDOWN_MS = 15_000L
+    private const val AD_LOADED_TAG = "ad_loaded"
 
-    // Default to enabled; runtime pro check in shouldShowAds() handles pro gating.
-    // Use setAdsEnabled() for remote-config overrides.
+    private const val ADS_PREFS_NAME = "ads_prefs"
+    private const val KEY_PRO_TRIAL_UNTIL_MS = "pro_trial_until_ms"
+    private const val PRO_TRIAL_DURATION_MS = 24L * 60L * 60L * 1000L // 24 hours
+
+    // Default to enabled; runtime pro & trial checks in shouldShowAds() gate display.
     private var isAdsEnabled = true
+    private val isMobileAdsInitialized = AtomicBoolean(false)
+    private val isInitializingMobileAds = AtomicBoolean(false)
+
     private var mInterstitialAd: InterstitialAd? = null
+    private var isLoadingInterstitial = false
+
     private var mRewardedAd: RewardedAd? = null
+    private var isLoadingRewarded = false
+
     private var preloadedNativeAd: NativeAd? = null
     private var isPreloadingNative = false
     private var lastNativeFailureTimestamp = 0L
-    private const val NATIVE_FAILURE_COOLDOWN_MS = 15_000L
 
-    // Track pending retry Runnables keyed by container identity, so we can cancel
-    // stale retries when a fresh loadBannerAd is called for the same container.
+    // Track pending retry Runnables keyed by container identity so we can cancel them on success/detach.
     private val pendingBannerRetries = HashMap<Int, Runnable>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun getBannerId(): String {
-        return if (PROD_BANNER_AD_UNIT_ID.isNotEmpty()) PROD_BANNER_AD_UNIT_ID else TEST_BANNER_AD_UNIT_ID
+    fun getBannerId(): String =
+        if (BuildConfig.DEBUG) TEST_BANNER_AD_UNIT_ID else PROD_BANNER_AD_UNIT_ID
+
+    fun getInterstitialId(): String =
+        if (BuildConfig.DEBUG) TEST_INTERSTITIAL_AD_UNIT_ID else PROD_INTERSTITIAL_AD_UNIT_ID
+
+    fun getNativeId(): String =
+        if (BuildConfig.DEBUG) TEST_NATIVE_AD_UNIT_ID else PROD_NATIVE_AD_UNIT_ID
+
+    fun getRewardedId(): String =
+        if (BuildConfig.DEBUG) TEST_REWARDED_AD_UNIT_ID else PROD_REWARDED_AD_UNIT_ID
+
+    fun hasRewardedAdUnit(): Boolean = getRewardedId().isNotEmpty()
+
+    fun isRewardedAdReady(): Boolean = mRewardedAd != null
+
+    /**
+     * Grants a temporary ad-free Pro trial (used as the reward for completing a rewarded ad).
+     */
+    fun grantProTrial(context: Context, durationMs: Long = PRO_TRIAL_DURATION_MS) {
+        val until = System.currentTimeMillis() + durationMs
+        context.applicationContext
+            .getSharedPreferences(ADS_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_PRO_TRIAL_UNTIL_MS, until)
+            .apply()
+        Log.i(TAG, "Pro trial granted until $until")
     }
 
-    fun getInterstitialId(): String {
-        return if (PROD_INTERSTITIAL_AD_UNIT_ID.isNotEmpty()) PROD_INTERSTITIAL_AD_UNIT_ID else TEST_INTERSTITIAL_AD_UNIT_ID
-    }
-
-    fun getNativeId(): String {
-        return if (PROD_NATIVE_AD_UNIT_ID.isNotEmpty()) PROD_NATIVE_AD_UNIT_ID else TEST_NATIVE_AD_UNIT_ID
-    }
-
-    fun getRewardedId(): String {
-        return if (PROD_REWARDED_AD_UNIT_ID.isNotEmpty()) PROD_REWARDED_AD_UNIT_ID else TEST_REWARDED_AD_UNIT_ID
+    fun isProTrialActive(): Boolean {
+        val context = runCatching { App.getContext() }.getOrNull() ?: return false
+        val until = context
+            .getSharedPreferences(ADS_PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_PRO_TRIAL_UNTIL_MS, 0L)
+        return System.currentTimeMillis() < until
     }
 
     /**
      * Check if ads should be shown.
      */
     fun shouldShowAds(): Boolean {
-        return isAdsEnabled && !App.isProVersion()
+        return isAdsEnabled && !App.isProVersion() && !isProTrialActive()
     }
 
     /**
@@ -96,6 +140,95 @@ object AdsManager {
      */
     fun setAdsEnabled(enabled: Boolean) {
         isAdsEnabled = enabled
+    }
+
+    /**
+     * Gathers UMP consent (GDPR/EEA/etc.) and initializes MobileAds once permitted.
+     * Safe to call from MainActivity.onCreate(). Skips entirely for Pro / F-Droid builds.
+     */
+    fun gatherConsentAndInitialize(activity: Activity, onReady: (() -> Unit)? = null) {
+        if (!shouldShowAds()) {
+            Log.d(TAG, "Skipping UMP/MobileAds initialization (Pro user or ads disabled)")
+            return
+        }
+
+        val consentInformation = UserMessagingPlatform.getConsentInformation(activity)
+        val params = ConsentRequestParameters.Builder().build()
+
+        consentInformation.requestConsentInfoUpdate(
+            activity,
+            params,
+            {
+                if (activity.isFinishing || activity.isDestroyed) return@requestConsentInfoUpdate
+                UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) { formError ->
+                    if (formError != null) {
+                        Log.w(TAG, "UMP consent form error (${formError.errorCode}): ${formError.message}")
+                    }
+                    if (consentInformation.canRequestAds()) {
+                        initializeMobileAds(activity.applicationContext, onReady)
+                    }
+                }
+            },
+            { requestConsentError ->
+                Log.w(
+                    TAG,
+                    "UMP consent update failed (${requestConsentError.errorCode}): ${requestConsentError.message}"
+                )
+                if (consentInformation.canRequestAds()) {
+                    initializeMobileAds(activity.applicationContext, onReady)
+                }
+            }
+        )
+
+        // For returning users who already granted consent, initialize immediately.
+        if (consentInformation.canRequestAds()) {
+            initializeMobileAds(activity.applicationContext, onReady)
+        }
+    }
+
+    private fun initializeMobileAds(context: Context, onReady: (() -> Unit)? = null) {
+        if (!shouldShowAds()) return
+        if (isMobileAdsInitialized.get()) {
+            onReady?.invoke()
+            return
+        }
+        if (!isInitializingMobileAds.compareAndSet(false, true)) return
+
+        MobileAds.initialize(context.applicationContext) {
+            isMobileAdsInitialized.set(true)
+            isInitializingMobileAds.set(false)
+            logDiagnostics()
+            if (shouldShowAds()) {
+                preloadNativeAd(context.applicationContext)
+                loadInterstitialAd(context.applicationContext)
+                if (hasRewardedAdUnit()) {
+                    loadRewardedAd(context.applicationContext)
+                }
+            }
+            mainHandler.post { onReady?.invoke() }
+        }
+    }
+
+    /**
+     * Configures a [GridLayoutManager] attached to [recyclerView] so items with [adViewType]
+     * span the full width of the grid (required so banners are never squeezed below 320dp).
+     */
+    fun attachFullWidthAdSpan(recyclerView: RecyclerView, adViewType: Int) {
+        val layoutManager = recyclerView.layoutManager as? GridLayoutManager ?: return
+        if (layoutManager.orientation != GridLayoutManager.VERTICAL) return
+        val existingLookup = layoutManager.spanSizeLookup
+        layoutManager.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+            override fun getSpanSize(position: Int): Int {
+                val adapter = recyclerView.adapter ?: return 1
+                return if (position in 0 until adapter.itemCount &&
+                    adapter.getItemViewType(position) == adViewType
+                ) {
+                    layoutManager.spanCount
+                } else {
+                    existingLookup?.getSpanSize(position) ?: 1
+                }
+            }
+        }
     }
 
     /**
@@ -126,15 +259,38 @@ object AdsManager {
         return "[$codeDescription] Message: ${error.message} | Domain: ${error.domain}"
     }
 
+    private fun cancelBannerRetry(containerKey: Int) {
+        pendingBannerRetries.remove(containerKey)?.let { mainHandler.removeCallbacks(it) }
+    }
+
+    /**
+     * Binds an `item_list_ad.xml` ViewHolder item: keeps the entire row wrapper
+     * (`ad_item_wrapper` + badge) collapsed (`View.GONE`) until the adaptive banner loads.
+     */
+    fun bindListBannerAd(itemView: View) {
+        val wrapper = itemView.findViewById<View>(R.id.ad_item_wrapper)
+        val container = itemView.findViewById<ViewGroup>(R.id.ad_container) ?: return
+        loadBannerAd(container, adaptive = true) { visible ->
+            wrapper?.visibility = if (visible) View.VISIBLE else View.GONE
+        }
+    }
+
     /**
      * Load and show a banner ad in the provided container.
+     * The container stays hidden (`View.GONE`) until an ad actually loads to avoid empty blank gaps.
      *
      * @param container ViewGroup where the AdView should be placed
-     * @param adaptive Whether to use Anchored Adaptive Banner (full screen width) or fixed standard BANNER
+     * @param adaptive Whether to use Anchored Adaptive Banner (full screen width) or standard BANNER
+     * @param onAdVisibilityChanged Optional callback fired with `true` when loaded, `false` on failure
      */
-    fun loadBannerAd(container: ViewGroup, adaptive: Boolean = true) {
-        if (!shouldShowAds()) {
+    fun loadBannerAd(
+        container: ViewGroup,
+        adaptive: Boolean = true,
+        onAdVisibilityChanged: ((Boolean) -> Unit)? = null
+    ) {
+        if (!shouldShowAds() || getBannerId().isEmpty()) {
             container.visibility = View.GONE
+            onAdVisibilityChanged?.invoke(false)
             return
         }
 
@@ -142,47 +298,67 @@ object AdsManager {
         for (i in 0 until container.childCount) {
             val child = container.getChildAt(i)
             if (child is AdView) {
-                container.visibility = View.VISIBLE
+                val loaded = child.tag == AD_LOADED_TAG
+                container.visibility = if (loaded) View.VISIBLE else View.GONE
+                onAdVisibilityChanged?.invoke(loaded)
                 return
             }
         }
 
+        if (!isMobileAdsInitialized.get()) {
+            container.visibility = View.GONE
+            onAdVisibilityChanged?.invoke(false)
+            return
+        }
+
         val containerKey = System.identityHashCode(container)
+        cancelBannerRetry(containerKey)
 
-        // Cancel any stale retry from a previous load of this container
-        pendingBannerRetries.remove(containerKey)?.let { mainHandler.removeCallbacks(it) }
+        // Keep container collapsed until the ad actually loads
+        container.visibility = View.GONE
+        onAdVisibilityChanged?.invoke(false)
 
-        val adView = AdView(container.context)
-        adView.adUnitId = getBannerId()
-        
-        try {
-            if (adaptive) {
-                adView.setAdSize(getAdaptiveBannerSize(container.context, container))
-            } else {
-                adView.setAdSize(AdSize.BANNER)
+        val adView = AdView(container.context).apply {
+            adUnitId = getBannerId()
+            try {
+                if (adaptive) {
+                    setAdSize(getAdaptiveBannerSize(container.context, container))
+                } else {
+                    setAdSize(AdSize.BANNER)
+                }
+            } catch (_: Exception) {
+                setAdSize(AdSize.BANNER)
             }
-        } catch (_: Exception) {
-            adView.setAdSize(AdSize.BANNER)
         }
 
         container.removeAllViews()
         container.addView(adView)
-        container.visibility = View.VISIBLE
+
+        // Cancel pending retries when the container detaches to avoid leaking Views/AdViews
+        container.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                cancelBannerRetry(containerKey)
+                v.removeOnAttachStateChangeListener(this)
+            }
+        })
 
         val adRequest = AdRequest.Builder().build()
-        adView.loadAd(adRequest)
-
         var retryAttempts = 0
         val maxRetries = 3
 
         adView.adListener = object : AdListener() {
             override fun onAdFailedToLoad(error: LoadAdError) {
+                adView.tag = null
+                container.visibility = View.GONE
+                onAdVisibilityChanged?.invoke(false)
                 Log.w(TAG, "Banner failed to load: ${formatAdError(error)} (attempt ${retryAttempts + 1})")
-                if (retryAttempts < maxRetries) {
+                if (retryAttempts < maxRetries && container.isAttachedToWindow && shouldShowAds()) {
                     retryAttempts++
                     val delay = BANNER_RETRY_DELAY_MS * retryAttempts
                     val retryTask = Runnable {
-                        if (container.indexOfChild(adView) >= 0 && shouldShowAds()) {
+                        pendingBannerRetries.remove(containerKey)
+                        if (container.isAttachedToWindow && container.indexOfChild(adView) >= 0 && shouldShowAds()) {
                             adView.loadAd(adRequest)
                         }
                     }
@@ -193,6 +369,12 @@ object AdsManager {
 
             override fun onAdLoaded() {
                 retryAttempts = 0
+                adView.tag = AD_LOADED_TAG
+                cancelBannerRetry(containerKey)
+                if (shouldShowAds()) {
+                    container.visibility = View.VISIBLE
+                    onAdVisibilityChanged?.invoke(true)
+                }
                 Log.d(TAG, "Banner successfully loaded and displayed.")
             }
 
@@ -200,27 +382,38 @@ object AdsManager {
                 retryAttempts = 0
             }
         }
+
+        adView.loadAd(adRequest)
     }
 
     /**
      * Preload Interstitial Ad.
      */
     fun loadInterstitialAd(context: Context) {
-        if (!shouldShowAds()) return
+        val adUnitId = getInterstitialId()
+        if (!shouldShowAds() || !isMobileAdsInitialized.get() || adUnitId.isEmpty()) return
+        if (mInterstitialAd != null || isLoadingInterstitial) return
 
+        isLoadingInterstitial = true
         val adRequest = AdRequest.Builder().build()
-        InterstitialAd.load(context, getInterstitialId(), adRequest,
+        InterstitialAd.load(
+            context.applicationContext,
+            adUnitId,
+            adRequest,
             object : InterstitialAdLoadCallback() {
                 override fun onAdFailedToLoad(adError: LoadAdError) {
+                    isLoadingInterstitial = false
                     Log.w(TAG, "Interstitial failed to load: ${formatAdError(adError)}")
                     mInterstitialAd = null
                 }
 
                 override fun onAdLoaded(interstitialAd: InterstitialAd) {
+                    isLoadingInterstitial = false
                     Log.d(TAG, "Interstitial loaded.")
                     mInterstitialAd = interstitialAd
                 }
-            })
+            }
+        )
     }
 
     /**
@@ -254,11 +447,13 @@ object AdsManager {
      * Preload a NativeAd in the background for instant display later.
      */
     fun preloadNativeAd(context: Context) {
-        if (!shouldShowAds() || preloadedNativeAd != null || isPreloadingNative) return
+        val adUnitId = getNativeId()
+        if (!shouldShowAds() || !isMobileAdsInitialized.get() || adUnitId.isEmpty()) return
+        if (preloadedNativeAd != null || isPreloadingNative) return
         if (System.currentTimeMillis() - lastNativeFailureTimestamp < NATIVE_FAILURE_COOLDOWN_MS) return
 
         isPreloadingNative = true
-        val adLoader = AdLoader.Builder(context, getNativeId())
+        val adLoader = AdLoader.Builder(context.applicationContext, adUnitId)
             .forNativeAd { nativeAd ->
                 preloadedNativeAd?.destroy()
                 preloadedNativeAd = nativeAd
@@ -280,32 +475,28 @@ object AdsManager {
 
     /**
      * Get a cached (preloaded) NativeAd, or load fresh if none cached.
-     * The callback receives the ad immediately if preloaded, or after a fresh load.
      */
     fun getNativeAd(context: Context, callback: (NativeAd?) -> Unit) {
-        if (!shouldShowAds()) {
+        val adUnitId = getNativeId()
+        if (!shouldShowAds() || !isMobileAdsInitialized.get() || adUnitId.isEmpty()) {
             callback(null)
             return
         }
 
-        // Return cached ad instantly if available
         val cached = preloadedNativeAd
         if (cached != null) {
             preloadedNativeAd = null
             callback(cached)
-            // Preload next ad in background for next time
             preloadNativeAd(context)
             return
         }
 
-        // Avoid spamming AdMob server if recent request failed
         if (System.currentTimeMillis() - lastNativeFailureTimestamp < NATIVE_FAILURE_COOLDOWN_MS) {
             callback(null)
             return
         }
 
-        // No cache — load fresh
-        val adLoader = AdLoader.Builder(context, getNativeId())
+        val adLoader = AdLoader.Builder(context.applicationContext, adUnitId)
             .forNativeAd { nativeAd ->
                 callback(nativeAd)
             }
@@ -375,26 +566,34 @@ object AdsManager {
      * Preload a RewardedAd for pro feature trials.
      */
     fun loadRewardedAd(context: Context) {
-        if (!shouldShowAds()) return
+        val adUnitId = getRewardedId()
+        if (!shouldShowAds() || !isMobileAdsInitialized.get() || adUnitId.isEmpty()) return
+        if (mRewardedAd != null || isLoadingRewarded) return
 
+        isLoadingRewarded = true
         val adRequest = AdRequest.Builder().build()
-        RewardedAd.load(context, getRewardedId(), adRequest,
+        RewardedAd.load(
+            context.applicationContext,
+            adUnitId,
+            adRequest,
             object : RewardedAdLoadCallback() {
                 override fun onAdFailedToLoad(adError: LoadAdError) {
+                    isLoadingRewarded = false
                     Log.w(TAG, "Rewarded ad failed to load: ${formatAdError(adError)}")
                     mRewardedAd = null
                 }
 
                 override fun onAdLoaded(rewardedAd: RewardedAd) {
+                    isLoadingRewarded = false
                     Log.d(TAG, "Rewarded ad loaded.")
                     mRewardedAd = rewardedAd
                 }
-            })
+            }
+        )
     }
 
     /**
-     * Show a RewardedAd if loaded. The [onReward] callback fires when the user earns
-     * the reward (watches the full ad).
+     * Show a RewardedAd if loaded. Grants a temporary ad-free Pro trial on reward completion.
      */
     fun showRewardedAd(
         activity: Activity,
@@ -407,6 +606,7 @@ object AdsManager {
             ad.show(activity) { rewardItem: RewardItem ->
                 val amount = rewardItem.amount
                 val type = rewardItem.type
+                grantProTrial(activity)
                 Log.d(TAG, "User earned reward: $amount $type")
                 onReward(amount, type)
             }
@@ -421,26 +621,25 @@ object AdsManager {
 
     /**
      * Print diagnostic info to Logcat — useful for debugging ad fill issues.
-     * Look for "AdDiagnostics" in the log. Call from App.onCreate() or via debug menu.
      */
     fun logDiagnostics() {
-        val isPro = App.isProVersion()
-        val nativeReady = preloadedNativeAd != null
-        val interstitialReady = mInterstitialAd != null
-        val rewardedReady = mRewardedAd != null
+        val mode = if (BuildConfig.DEBUG) "TEST" else "PROD"
+        fun describe(id: String) = if (id.isNotEmpty()) "$mode ($id)" else "NOT CONFIGURED"
 
         Log.i(TAG, "===== Ad Diagnostics =====")
         Log.i(TAG, "Debug build: ${BuildConfig.DEBUG}")
-        Log.i(TAG, "Pro version: $isPro")
+        Log.i(TAG, "Pro version: ${App.isProVersion()}")
+        Log.i(TAG, "Pro trial active: ${isProTrialActive()}")
         Log.i(TAG, "Ads enabled: $isAdsEnabled")
         Log.i(TAG, "shouldShowAds(): ${shouldShowAds()}")
-        Log.i(TAG, "Native ad unit:       ${if (PROD_NATIVE_AD_UNIT_ID.isNotEmpty()) "PROD ($PROD_NATIVE_AD_UNIT_ID)" else "TEST ($TEST_NATIVE_AD_UNIT_ID)"}")
-        Log.i(TAG, "Banner ad unit:       ${if (PROD_BANNER_AD_UNIT_ID.isNotEmpty()) "PROD ($PROD_BANNER_AD_UNIT_ID)" else "TEST ($TEST_BANNER_AD_UNIT_ID)"}")
-        Log.i(TAG, "Interstitial ad unit: ${if (PROD_INTERSTITIAL_AD_UNIT_ID.isNotEmpty()) "PROD ($PROD_INTERSTITIAL_AD_UNIT_ID)" else "TEST ($TEST_INTERSTITIAL_AD_UNIT_ID)"}")
-        Log.i(TAG, "Rewarded ad unit:     ${if (PROD_REWARDED_AD_UNIT_ID.isNotEmpty()) "PROD ($PROD_REWARDED_AD_UNIT_ID)" else "TEST ($TEST_REWARDED_AD_UNIT_ID)"}")
-        Log.i(TAG, "Native preloaded: $nativeReady")
-        Log.i(TAG, "Interstitial loaded: $interstitialReady")
-        Log.i(TAG, "Rewarded loaded: $rewardedReady")
+        Log.i(TAG, "MobileAds initialized: ${isMobileAdsInitialized.get()}")
+        Log.i(TAG, "Native ad unit:       ${describe(getNativeId())}")
+        Log.i(TAG, "Banner ad unit:       ${describe(getBannerId())}")
+        Log.i(TAG, "Interstitial ad unit: ${describe(getInterstitialId())}")
+        Log.i(TAG, "Rewarded ad unit:     ${describe(getRewardedId())}")
+        Log.i(TAG, "Native preloaded: ${preloadedNativeAd != null}")
+        Log.i(TAG, "Interstitial loaded: ${mInterstitialAd != null}")
+        Log.i(TAG, "Rewarded loaded: ${mRewardedAd != null}")
         Log.i(TAG, "==========================")
     }
 
@@ -449,6 +648,7 @@ object AdsManager {
         mRewardedAd = null
         preloadedNativeAd?.destroy()
         preloadedNativeAd = null
+        pendingBannerRetries.values.forEach { mainHandler.removeCallbacks(it) }
         pendingBannerRetries.clear()
         mainHandler.removeCallbacksAndMessages(null)
     }

@@ -14,9 +14,6 @@ import com.helpofai.hoa.musicplayer.extensions.accentColor
 import com.helpofai.hoa.musicplayer.extensions.setLightStatusBar
 import com.helpofai.hoa.musicplayer.extensions.setStatusBarColor
 import com.helpofai.hoa.musicplayer.extensions.showToast
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 class PurchaseActivity : AbsThemeActivity() {
 
@@ -36,6 +33,13 @@ class PurchaseActivity : AbsThemeActivity() {
 
         MaterialUtil.setTint(binding.purchaseButton, true)
 
+        billingManager.isProVersionLiveData.observe(this) { isPro ->
+            binding.purchaseButton.isEnabled = !isPro
+            if (isPro) {
+                setResult(RESULT_OK)
+            }
+        }
+
         binding.restoreButton.setOnClickListener {
             restorePurchase()
         }
@@ -47,8 +51,10 @@ class PurchaseActivity : AbsThemeActivity() {
     }
 
     private fun restorePurchase() {
-        billingManager.restorePurchases {
-            if (App.isProVersion()) {
+        billingManager.restorePurchases { success ->
+            if (!success) {
+                showToast(R.string.could_not_restore_purchase)
+            } else if (App.isProVersion()) {
                 showToast(R.string.restored_previous_purchase_please_restart)
                 setResult(RESULT_OK)
             } else {
@@ -62,10 +68,5 @@ class PurchaseActivity : AbsThemeActivity() {
             android.R.id.home -> finish()
         }
         return super.onOptionsItemSelected(item)
-    }
-
-    override fun onDestroy() {
-        billingManager.release()
-        super.onDestroy()
     }
 }

@@ -8,6 +8,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.annotation.MenuRes
 import androidx.fragment.app.FragmentActivity
 import androidx.recyclerview.widget.RecyclerView
+import com.helpofai.hoa.appthemehelper.util.VersionUtils
 import com.helpofai.hoa.musicplayer.R
 import com.helpofai.hoa.musicplayer.databinding.NumberRollViewBinding
 import com.helpofai.hoa.musicplayer.views.NumberRollView
@@ -43,7 +44,9 @@ abstract class AbsMultiSelectAdapter<V : RecyclerView.ViewHolder?, I>(
     @Suppress("DEPRECATION")
     override fun onDestroyActionMode(mode: ActionMode?) {
         clearChecked()
-        activity.window.statusBarColor = Color.TRANSPARENT
+        if (!VersionUtils.hasV()) {
+            activity.window.statusBarColor = Color.TRANSPARENT
+        }
         actionMode = null
         onBackPressedCallback.remove()
     }

@@ -74,9 +74,14 @@ class GenreAdapter(
         return dataSet[realPos].id
     }
 
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        AdsManager.attachFullWidthAdSpan(recyclerView, AD_TYPE)
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         if (viewType == AD_TYPE) {
-            val view = LayoutInflater.from(activity).inflate(R.layout.item_genre_ad, parent, false)
+            val view = LayoutInflater.from(activity).inflate(R.layout.item_list_ad, parent, false)
             return AdViewHolder(view)
         }
         return ViewHolder(ItemGenreBinding.inflate(LayoutInflater.from(activity), parent, false))
@@ -135,9 +140,8 @@ class GenreAdapter(
     }
 
     inner class AdViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
-        private val adContainer: ViewGroup? = itemView.findViewById(R.id.ad_container)
         fun loadAd() {
-            adContainer?.let { AdsManager.loadBannerAd(it, adaptive = false) }
+            AdsManager.bindListBannerAd(itemView)
         }
     }
 

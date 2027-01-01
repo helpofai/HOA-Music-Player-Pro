@@ -603,12 +603,11 @@ class ClassicPlayerFragment : AbsPlayerFragment(R.layout.fragment_classic_player
 
             //check if color is already applied, if not applied then update navigationBarColor
             backgroundColor?.let { color ->
-                if (isLandscapeMode()) {
-                    val window = requireActivity().window
-                    window?.navigationBarColor.let { navBarColor ->
-                        if (navBarColor == null || navBarColor != color) {
-                            mainActivity.setNavigationBarColor(color)
-                        }
+                if (isLandscapeMode() && !com.helpofai.hoa.appthemehelper.util.VersionUtils.hasV()) {
+                    @Suppress("DEPRECATION")
+                    val navBarColor = requireActivity().window?.navigationBarColor
+                    if (navBarColor == null || navBarColor != color) {
+                        mainActivity.setNavigationBarColor(color)
                     }
                 }
             }

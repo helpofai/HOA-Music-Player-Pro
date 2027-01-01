@@ -101,6 +101,11 @@ open class SongAdapter(
         return dataSet[realPos].id
     }
 
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        AdsManager.attachFullWidthAdSpan(recyclerView, AD_TYPE)
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         if (viewType == AD_TYPE) {
             val view = LayoutInflater.from(activity).inflate(R.layout.item_list_ad, parent, false)
@@ -222,12 +227,11 @@ open class SongAdapter(
     }
 
     open inner class AdViewHolder(itemView: View) : ViewHolder(itemView) {
-        private val adContainer: ViewGroup? = itemView.findViewById(R.id.ad_container)
         override val song: Song
             get() = Song.emptySong
 
         fun loadAd() {
-            adContainer?.let { AdsManager.loadBannerAd(it, adaptive = false) }
+            AdsManager.bindListBannerAd(itemView)
         }
 
         override fun onClick(v: View?) {}

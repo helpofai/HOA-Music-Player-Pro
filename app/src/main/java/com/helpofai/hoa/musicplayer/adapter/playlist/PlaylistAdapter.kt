@@ -88,6 +88,11 @@ class PlaylistAdapter(
         return dataSet[getRealPosition(position)].playlistEntity.playListId
     }
 
+    override fun onAttachedToRecyclerView(recyclerView: androidx.recyclerview.widget.RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        AdsManager.attachFullWidthAdSpan(recyclerView, AD_TYPE)
+    }
+
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
         if (viewType == AD_TYPE) {
             val view = LayoutInflater.from(activity).inflate(R.layout.item_list_ad, parent, false)
@@ -186,10 +191,8 @@ class PlaylistAdapter(
     }
 
     inner class AdViewHolder(itemView: View) : ViewHolder(itemView) {
-        private val adContainer: ViewGroup? = itemView.findViewById(R.id.ad_container)
-
         fun loadAd() {
-            adContainer?.let { AdsManager.loadBannerAd(it) }
+            AdsManager.bindListBannerAd(itemView)
         }
 
         override fun onClick(v: View?) {}

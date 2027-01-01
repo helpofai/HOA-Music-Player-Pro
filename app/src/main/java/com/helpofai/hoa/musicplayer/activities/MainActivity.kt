@@ -55,7 +55,7 @@ class MainActivity : AbsCastActivity() {
         setupNavigationController()
 
         WhatsNewFragment.showChangeLog(this)
-        AdsManager.loadInterstitialAd(this)
+        AdsManager.gatherConsentAndInitialize(this)
     }
 
     private fun setupNavigationController() {

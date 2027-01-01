@@ -315,7 +315,14 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
                     .inflate(R.layout.ad_album_cover, binding.adContainerAlbumCover, false) as NativeAdView
                 AdsManager.populateNativeAdView(nativeAd, adView)
                 binding.adContainerAlbumCover.removeAllViews()
-                binding.adContainerAlbumCover.addView(adView)
+                binding.adContainerAlbumCover.addView(
+                    adView,
+                    android.widget.FrameLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                        android.view.Gravity.CENTER
+                    )
+                )
                 binding.adContainerAlbumCover.isVisible = true
                 binding.viewPager.isVisible = false
             } else {

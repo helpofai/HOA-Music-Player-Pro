@@ -64,6 +64,29 @@
 <body>
 
 <div>
+    <h5>January 1, 2027</h5>
+    <h2>v8.1.0</h2>
+    <h3>Added</h3>
+    <ul>
+        <li><b>Purchase Signature Verification:</b> Added local RSA verification for Google Play purchases before acknowledgment and Pro activation.</li>
+        <li><b>Privacy Consent (UMP):</b> Integrated Google User Messaging Platform consent flow prior to initializing ads.</li>
+        <li><b>24-Hour Ad-Free Trial:</b> Completing a rewarded ad in Settings now grants a temporary 24-hour ad-free trial.</li>
+    </ul>
+    <h3>Changed</h3>
+    <ul>
+        <li><b>Edge-to-Edge & System Bars:</b> Enabled edge-to-edge before layout inflation across activities (including ErrorActivity with system bar insets) and migrated light status/navigation bar handling to WindowInsetsControllerCompat.</li>
+        <li><b>R8 Optimized Resource Shrinking:</b> Enabled optimized resource shrinking with non-final resource IDs for smaller, more efficient release builds.</li>
+        <li><b>Safer Ad Configuration:</b> Debug builds now always use official test ad IDs, while release builds strictly use production IDs (including Rewarded ads).</li>
+    </ul>
+    <h3>Fixed</h3>
+    <ul>
+        <li><b>Google Play Billing Reliability:</b> Enabled automatic service reconnection, stopped PurchaseActivity from closing the shared BillingClient on destroy, cached Pro status locally for faster ad gating on startup, and added proper pending/unavailable/offline error handling.</li>
+        <li><b>Ad Display & Layout Issues:</b> Replaced undersized album/genre banner containers with full-width adaptive banners that span across grids, collapsed empty ad containers until loaded, fixed native ad sizing and badge overlap, and prevented banner retry and native ad memory leaks.</li>
+        <li><b>Android 15+ Deprecated API Guards:</b> Guarded remaining pre-Android-15 status/navigation bar color calls in AbsMultiSelectAdapter and ClassicPlayerFragment.</li>
+    </ul>
+</div>
+
+<div>
     <h5>September 2, 2026</h5>
     <h2>v7.1.0</h2>
     <h3>Added</h3>

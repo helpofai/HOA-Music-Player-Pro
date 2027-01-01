@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode
 import androidx.core.os.LocaleListCompat
@@ -47,6 +48,9 @@ abstract class AbsThemeActivity : ATHToolbarActivity(), Runnable {
         updateLocale()
         updateTheme()
         hideStatusBar()
+        if (!PreferenceUtil.isFullScreenMode) {
+            enableEdgeToEdge()
+        }
         super.onCreate(savedInstanceState)
         setEdgeToEdgeOrImmersive()
         maybeSetScreenOn()

@@ -467,6 +467,8 @@
     <string name="restored_previous_purchases">Restored previous purchases.</string>
     <string name="restoring_purchase">Restoring purchase…</string>
     <string name="billing_error">An error occurred while communicating with Google Play Billing</string>
+    <string name="billing_unavailable">Google Play Billing is unavailable on this device.</string>
+    <string name="purchase_pending">Purchase is pending. Pro features will unlock once payment completes.</string>
     <string name="hoa_music_player">HOA Music Player</string>
     <string name="hoa_music_pro">HOA Music Pro</string>
     <string name="ringtone_summary">The app needs permission to access your device settings in order to set music as Ringtone</string>
