@@ -22,11 +22,16 @@ import kotlin.math.roundToInt
  */
 @UnstableApi
 class ReverbProcessor : BaseAudioProcessor() {
-    var amount: Float = 0f
+    @Volatile var amount: Float = 0f
         set(value) {
-            field = value.coerceIn(0f, 1f)
-            updateParams()
+            val clamped = value.coerceIn(0f, 1f)
+            field = clamped
+            targetFeedback = 0.65f + (clamped * 0.28f)
+            targetDamp = 0.25f + (clamped * 0.20f)
         }
+
+    @Volatile private var targetFeedback = 0.65f
+    @Volatile private var targetDamp = 0.25f
 
     // Pre-Delay Ring Buffer (2048 samples max ~46ms)
     private val preDelayL = FloatArray(2048)
@@ -57,6 +62,19 @@ class ReverbProcessor : BaseAudioProcessor() {
         return inputAudioFormat
     }
 
+    private fun applyFilterParams() {
+        val feedback = targetFeedback
+        val damp = targetDamp
+        for (c in combsL) {
+            c.feedback = feedback
+            c.damp = damp
+        }
+        for (c in combsR) {
+            c.feedback = feedback
+            c.damp = damp
+        }
+    }
+
     private fun initFilters(sampleRate: Int) {
         combsL.clear()
         combsR.clear()
@@ -72,20 +90,7 @@ class ReverbProcessor : BaseAudioProcessor() {
             allpassesL.add(AllPassFilter((size * scale).roundToInt()))
             allpassesR.add(AllPassFilter((size * scale + 23).roundToInt()))
         }
-        updateParams()
-    }
-
-    private fun updateParams() {
-        val feedback = 0.65f + (amount * 0.28f)
-        val damp = 0.25f + (amount * 0.20f)
-        for (c in combsL) {
-            c.feedback = feedback
-            c.damp = damp
-        }
-        for (c in combsR) {
-            c.feedback = feedback
-            c.damp = damp
-        }
+        applyFilterParams()
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -94,12 +99,17 @@ class ReverbProcessor : BaseAudioProcessor() {
 
         val outBuffer = replaceOutputBuffer(remaining)
 
+        val curAmount = amount
+
         // Fast bit-perfect bypass when disabled
-        if (amount <= 0f) {
+        if (curAmount <= 0f) {
             outBuffer.put(inputBuffer)
             outBuffer.flip()
             return
         }
+
+        // Apply latest parameters safely on the audio thread
+        applyFilterParams()
 
         val is16Bit = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
         val bytesPerSample = if (is16Bit) 2 else 4
@@ -140,9 +150,9 @@ class ReverbProcessor : BaseAudioProcessor() {
             for (ap in allpassesR) revR = ap.process(revR)
 
             // ── 4. Equal-Power Dry/Wet Blend ─────────────────────────
-            val wet = amount * 1.5f
-            val finalL = (l + revL * wet).coerceIn(-1.15f, 1.15f)
-            val finalR = (r + revR * wet).coerceIn(-1.15f, 1.15f)
+            val wet = curAmount * 1.5f
+            val finalL = (l + revL * wet).coerceIn(-1f, 1f)
+            val finalR = (r + revR * wet).coerceIn(-1f, 1f)
 
             if (is16Bit) {
                 outBuffer.putShort((finalL * 32767f).toInt().coerceIn(-32768, 32767).toShort())

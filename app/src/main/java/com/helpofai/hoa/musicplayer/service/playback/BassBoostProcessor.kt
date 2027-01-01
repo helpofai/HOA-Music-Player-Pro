@@ -13,6 +13,7 @@ import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -35,7 +36,7 @@ import kotlin.math.tanh
  */
 @UnstableApi
 class BassBoostProcessor : BaseAudioProcessor() {
-    var strength: Float = 0f
+    @Volatile var strength: Float = 0f
         set(value) { field = value.coerceIn(0f, 1f) }
 
     // ── 8th-Order Linkwitz-Riley Filter Coefficients (4 cascaded 2nd-order Butterworth biquads) ──
@@ -61,6 +62,7 @@ class BassBoostProcessor : BaseAudioProcessor() {
     private var envMaster = 0f
     private var peakMaster = 0f
     private var peakHoldCounter = 0
+    private var peakDecay = 0.995f
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.channelCount != 2 ||
@@ -97,6 +99,8 @@ class BassBoostProcessor : BaseAudioProcessor() {
 
         // Earth wave one-pole filter at 45Hz
         alphaEarth = (2.0 * PI * 45.0 / fs).toFloat().coerceIn(0.001f, 0.5f)
+        // Sample-rate-independent post-hold peak decay (~4.5ms per 1/e drop)
+        peakDecay = exp(-1.0 / (0.0045 * fs)).toFloat().coerceIn(0.9f, 0.9999f)
 
         return inputAudioFormat
     }
@@ -182,7 +186,7 @@ class BassBoostProcessor : BaseAudioProcessor() {
             val maxSub = maxOf(abs(subL), abs(subR))
 
             if (maxSub > peakMaster || peakHoldCounter > peakHoldSamples) {
-                peakMaster = if (maxSub > peakMaster) maxSub else peakMaster * 0.995f
+                peakMaster = if (maxSub > peakMaster) maxSub else peakMaster * peakDecay
                 peakHoldCounter = 0
             } else {
                 peakHoldCounter++

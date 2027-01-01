@@ -45,8 +45,8 @@ class MultibandCompressorProcessor : BaseAudioProcessor() {
     val midBand = BandConfig()
     val highBand = BandConfig()
 
-    var enabled: Boolean = false
-    var outputGainDb: Float = 0f
+    @Volatile var enabled: Boolean = false
+    @Volatile var outputGainDb: Float = 0f
 
     private var sampleRate = 44100
 
@@ -131,12 +131,16 @@ class MultibandCompressorProcessor : BaseAudioProcessor() {
         return y
     }
 
+    // Reusable stereo output holders to eliminate per-sample Pair allocations on the audio thread
+    private var compOutL = 0f
+    private var compOutR = 0f
+
     private fun compressStereoBand(
         xL: Float, xR: Float,
         band: BandConfig,
         att: Float, rel: Float,
         env: SingleCompState
-    ): Pair<Float, Float> {
+    ) {
         val maxInput = maxOf(abs(xL), abs(xR))
         val inputPower = maxInput * maxInput
 
@@ -166,7 +170,8 @@ class MultibandCompressorProcessor : BaseAudioProcessor() {
         env.gain = env.gain.coerceIn(0.01f, 1f)
 
         val totalGain = env.gain * env.makeupCache
-        return Pair(xL * totalGain, xR * totalGain)
+        compOutL = xL * totalGain
+        compOutR = xR * totalGain
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -186,13 +191,15 @@ class MultibandCompressorProcessor : BaseAudioProcessor() {
         val bytesPerSample = if (is16Bit) 2 else 4
         val fs = sampleRate.toFloat()
 
-        fun timeToCoeff(ms: Float): Float = 1f - exp(-1f / (ms * fs / 1000f))
+        fun timeToCoeff(ms: Float): Float = 1f - exp(-1f / (ms.coerceAtLeast(0.01f) * fs / 1000f))
         val lowAtt = timeToCoeff(lowBand.attackMs)
         val lowRel = timeToCoeff(lowBand.releaseMs)
         val midAtt = timeToCoeff(midBand.attackMs)
         val midRel = timeToCoeff(midBand.releaseMs)
         val highAtt = timeToCoeff(highBand.attackMs)
         val highRel = timeToCoeff(highBand.releaseMs)
+        val outGain = 10f.pow(outputGainDb / 20f)
+        updateMakeupCache()
 
         val position = inputBuffer.position()
         val limit = inputBuffer.limit()
@@ -218,20 +225,17 @@ class MultibandCompressorProcessor : BaseAudioProcessor() {
             val midR = processBiquad(aboveLowR, lp4k_b0, lp4k_b1, lp4k_b2, lp4k_a1, lp4k_a2, lp4kR)
             val highR = aboveLowR - midR
 
-            // ── 2. COMPRESS EACH BAND (Stereo-Linked) ────────────
-            val (compLowL, compLowR) = compressStereoBand(lowL, lowR, lowBand, lowAtt, lowRel, lowState)
-            val (compMidL, compMidR) = compressStereoBand(midL, midR, midBand, midAtt, midRel, midState)
-            val (compHighL, compHighR) = compressStereoBand(highL, highR, highBand, highAtt, highRel, highState)
+            // ── 2. COMPRESS EACH BAND (Stereo-Linked, Zero Allocation) ──
+            compressStereoBand(lowL, lowR, lowBand, lowAtt, lowRel, lowState)
+            val compLowL = compOutL; val compLowR = compOutR
+            compressStereoBand(midL, midR, midBand, midAtt, midRel, midState)
+            val compMidL = compOutL; val compMidR = compOutR
+            compressStereoBand(highL, highR, highBand, highAtt, highRel, highState)
+            val compHighL = compOutL; val compHighR = compOutR
 
             // ── 3. SUM ───────────────────────────────────────────
-            var outL = compLowL + compMidL + compHighL
-            var outR = compLowR + compMidR + compHighR
-
-            val outGain = 10f.pow(outputGainDb / 20f)
-            outL *= outGain; outR *= outGain
-
-            outL = outL.coerceIn(-1.15f, 1.15f)
-            outR = outR.coerceIn(-1.15f, 1.15f)
+            val outL = ((compLowL + compMidL + compHighL) * outGain).coerceIn(-1f, 1f)
+            val outR = ((compLowR + compMidR + compHighR) * outGain).coerceIn(-1f, 1f)
 
             if (is16Bit) {
                 outBuffer.putShort((outL * 32767f).toInt().coerceIn(-32768, 32767).toShort())

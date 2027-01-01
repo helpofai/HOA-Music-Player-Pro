@@ -13,6 +13,7 @@ import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -32,19 +33,19 @@ import kotlin.math.sin
 @UnstableApi
 class BinauralProcessor : BaseAudioProcessor() {
 
-    var spatialStrength: Float = 0f
+    @Volatile var spatialStrength: Float = 0f
         set(value) { field = value.coerceIn(0f, 1f) }
 
-    var elevation: Float = 0f
+    @Volatile var elevation: Float = 0f
         set(value) {
             field = value.coerceIn(-90f, 90f)
             if (sampleRate > 0) updateElevationFilters()
         }
 
-    var crossfeed: Float = 0.25f
+    @Volatile var crossfeed: Float = 0.25f
         set(value) { field = value.coerceIn(0f, 0.5f) }
 
-    var roomDepth: Float = 0.40f
+    @Volatile var roomDepth: Float = 0.40f
         set(value) { field = value.coerceIn(0f, 1f) }
 
     private var sampleRate = 44100
@@ -166,8 +167,8 @@ class BinauralProcessor : BaseAudioProcessor() {
 
         val itdSeconds = 0.00022f
         val itdSamp = itdSeconds * sampleRate
-        val itdInt = itdSamp.roundToInt().coerceIn(1, 80)
-        val itdFrac = itdSamp - itdInt
+        val itdInt = floor(itdSamp).toInt().coerceIn(1, 80)
+        val itdFrac = (itdSamp - itdInt).coerceIn(0f, 1f)
 
         val contraLowGain = 0.92f
         val contraHighGain = 0.48f
@@ -195,8 +196,8 @@ class BinauralProcessor : BaseAudioProcessor() {
             val readIdx = (delayWp - itdInt + 128) % 128
             val readPrev = (readIdx - 1 + 128) % 128
 
-            val delayedL = delayLineL[readIdx] * (1f - abs(itdFrac)) + delayLineL[readPrev] * abs(itdFrac)
-            val delayedR = delayLineR[readIdx] * (1f - abs(itdFrac)) + delayLineR[readPrev] * abs(itdFrac)
+            val delayedL = delayLineL[readIdx] * (1f - itdFrac) + delayLineL[readPrev] * itdFrac
+            val delayedR = delayLineR[readIdx] * (1f - itdFrac) + delayLineR[readPrev] * itdFrac
 
             delayWp = (delayWp + 1) % 128
 
@@ -265,8 +266,8 @@ class BinauralProcessor : BaseAudioProcessor() {
 
             // ── 6. Wet/Dry Linear Blending with Power Preservation ───
             val powerNormalization = 1f / (1f + (cfAmount * 0.4f) + (depthAmount * 0.3f))
-            val outL = (l * (1f - str) + (spatialL * powerNormalization) * str).coerceIn(-1.15f, 1.15f)
-            val outR = (r * (1f - str) + (spatialR * powerNormalization) * str).coerceIn(-1.15f, 1.15f)
+            val outL = (l * (1f - str) + (spatialL * powerNormalization) * str).coerceIn(-1f, 1f)
+            val outR = (r * (1f - str) + (spatialR * powerNormalization) * str).coerceIn(-1f, 1f)
 
             if (is16Bit) {
                 outBuffer.putShort((outL * 32767f).toInt().coerceIn(-32768, 32767).toShort())
@@ -288,7 +289,7 @@ class BinauralProcessor : BaseAudioProcessor() {
         hpL = 0f; hpR = 0f
         airLpfL = 0f; airLpfR = 0f
         n1_x1L = 0f; n1_x2L = 0f; n1_y1L = 0f; n1_y2L = 0f
-        n1_x1R = 0f; n1_x2R = 0f; n1_y1R = 0f; n1_y1R = 0f
+        n1_x1R = 0f; n1_x2R = 0f; n1_y1R = 0f; n1_y2R = 0f
         n2_x1L = 0f; n2_x2L = 0f; n2_y1L = 0f; n2_y2L = 0f
         n2_x1R = 0f; n2_x2R = 0f; n2_y1R = 0f; n2_y2R = 0f
     }

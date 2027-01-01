@@ -102,21 +102,20 @@ class PlaybackManager(val context: Context) {
      * @return Whether switched playback
      */
     fun maybeSwitchToCrossFade(crossFadeDuration: Int): Boolean {
+        val savedCallbacks = playback?.callbacks
         /* Switch to HoaExoPlayer if CrossFade duration is 0 and
                 Playback is not an instance of HoaExoPlayer */
         if (playback !is HoaExoPlayer && crossFadeDuration == 0) {
-            if (playback != null) {
-                playback?.release()
+            playback?.release()
+            playback = HoaExoPlayer(context).apply {
+                callbacks = savedCallbacks
             }
-            playback = null
-            playback = HoaExoPlayer(context)
             return true
         } else if (playback !is ExoCrossFadePlayer && crossFadeDuration > 0) {
-            if (playback != null) {
-                playback?.release()
+            playback?.release()
+            playback = ExoCrossFadePlayer(context).apply {
+                callbacks = savedCallbacks
             }
-            playback = null
-            playback = ExoCrossFadePlayer(context)
             return true
         }
         return false
@@ -137,11 +136,10 @@ class PlaybackManager(val context: Context) {
     }
 
     private fun closeAudioEffectSession() {
+        val sessionId = playback?.audioSessionId ?: return
+        if (sessionId <= 0) return
         val audioEffectsIntent = Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION)
-        if (playback != null) {
-            audioEffectsIntent.putExtra(AudioEffect.EXTRA_AUDIO_SESSION,
-                playback!!.audioSessionId)
-        }
+        audioEffectsIntent.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, sessionId)
         audioEffectsIntent.putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
         context.sendBroadcast(audioEffectsIntent)
     }
@@ -167,7 +165,7 @@ class PlaybackManager(val context: Context) {
         val wasPlaying: Boolean = oldPlayback?.isPlaying == true
         val progress: Int = oldPlayback?.position() ?: 0
         this.playback = playback
-        oldPlayback?.stop()
+        oldPlayback?.release()
         onChange(wasPlaying, progress)
     }
 

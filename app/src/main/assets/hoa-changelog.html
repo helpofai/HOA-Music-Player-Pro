@@ -83,6 +83,8 @@
         <li><b>Google Play Billing Reliability:</b> Enabled automatic service reconnection, stopped PurchaseActivity from closing the shared BillingClient on destroy, cached Pro status locally for faster ad gating on startup, and added proper pending/unavailable/offline error handling.</li>
         <li><b>Ad Display & Layout Issues:</b> Replaced undersized album/genre banner containers with full-width adaptive banners that span across grids, collapsed empty ad containers until loaded, fixed native ad sizing and badge overlap, and prevented banner retry and native ad memory leaks.</li>
         <li><b>Android 15+ Deprecated API Guards:</b> Guarded remaining pre-Android-15 status/navigation bar color calls in AbsMultiSelectAdapter and ClassicPlayerFragment.</li>
+        <li><b>True Full-Stereo & DSP Fixes:</b> Removed the 80Hz mono-bass summing in StereoProcessor to preserve full-spectrum stereo separation, fixed midGain attenuation, eliminated per-sample heap allocations in MultibandCompressorProcessor, replaced the wave-folding limiter in InstrumentExciterProcessor with a monotonic tanh limiter, fixed the right-channel flush typo and ITD interpolation in BinauralProcessor, made Reverb/NoiseCancellation/BassBoost parameters thread-safe and sample-rate independent, and tightened float output clamping to [-1, 1].</li>
+        <li><b>Playback & Crossfade Stability:</b> Fixed duplicate listener registration, error recovery, and isPlaying reporting in HoaExoPlayer; moved ExoCrossFadePlayer's duration monitor onto the main thread with proper cancellation and active-player callbacks; and preserved callbacks while properly releasing players in PlaybackManager.</li>
     </ul>
 </div>
 

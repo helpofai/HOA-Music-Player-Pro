@@ -10,46 +10,39 @@ import androidx.media3.common.audio.AudioProcessor.AudioFormat
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.sin
-import kotlin.math.sqrt
+import kotlin.math.exp
 
 /**
- * Professional Phase-Preserving Stereo Processor (v10.0)
+ * Professional Full-Stereo Phase-Preserving Processor (v10.1)
  *
  * Built on Media3 BaseAudioProcessor for robust lifecycle and zero playback stalling:
- * - Constant-Power Mid/Side Matrix (expands panoramic width without losing center vocal energy).
- * - Phase-Preserving Elliptical Sub Crossover (80Hz sub-anchoring for punch without phase smearing).
- * - Symmetrical Dynamic Clarity Exciter with zero stereo tilt.
- * - Symmetrical Balance Pan with constant acoustic power law.
+ * - Full-spectrum true-stereo Mid/Side Matrix (NO mono-bass summing — preserves complete L/R
+ *   separation across all frequencies for stereo effects).
+ * - Proper center attenuation when widening beyond 1.0x.
+ * - Sample-rate-independent dynamic clarity expander (stereo-linked).
+ * - Linear true-gain L/R balance pan.
  */
 @UnstableApi
 class StereoProcessor : BaseAudioProcessor() {
-    var balance: Float = 0f
-    var stereoWidth: Float = 1f
-    var clarity: Float = 0f
+    @Volatile var balance: Float = 0f
+    @Volatile var stereoWidth: Float = 1f
+    @Volatile var clarity: Float = 0f
 
-    // Mono-Bass Elliptical Crossover at 80Hz
-    private var lpBassL = 0f; private var lpBassR = 0f
-    private var alphaBass = 0f
-
-    // 1. Dynamic Clarity (Upward Expander - Stereo Linked)
+    // Dynamic Clarity (Upward Expander - Stereo Linked)
     private var peakEnv = 0f
+    private var peakDecay = 0.9995f
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.channelCount != 2 ||
-           (inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT &&
-            inputAudioFormat.encoding != C.ENCODING_PCM_16BIT)) {
+            (inputAudioFormat.encoding != C.ENCODING_PCM_FLOAT &&
+             inputAudioFormat.encoding != C.ENCODING_PCM_16BIT)) {
             return AudioFormat.NOT_SET
         }
 
         val fs = inputAudioFormat.sampleRate.toFloat()
-        // 80Hz one-pole LPF for elliptical sub-bass centering
-        alphaBass = (2f * PI.toFloat() * 80f / fs).coerceIn(0.001f, 0.5f)
+        // ~150ms release regardless of sample rate (44.1 / 48 / 96 / 192 kHz)
+        peakDecay = exp(-1f / (0.150f * fs)).coerceIn(0.9f, 0.99999f)
 
         return inputAudioFormat
     }
@@ -60,8 +53,12 @@ class StereoProcessor : BaseAudioProcessor() {
 
         val outBuffer = replaceOutputBuffer(remaining)
 
+        val curBalance = balance
+        val curWidth = stereoWidth
+        val curClarity = clarity
+
         // Fast bit-perfect bypass when at neutral settings
-        if (balance == 0f && stereoWidth == 1f && clarity <= 0f) {
+        if (curBalance == 0f && curWidth == 1f && curClarity <= 0f) {
             outBuffer.put(inputBuffer)
             outBuffer.flip()
             return
@@ -70,13 +67,13 @@ class StereoProcessor : BaseAudioProcessor() {
         val is16Bit = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
         val bytesPerSample = if (is16Bit) 2 else 4
 
-        // Constant-Power MS Width Scaling
-        val width = stereoWidth.coerceIn(0f, 2f)
+        // Full-spectrum Mid/Side width scaling (no mono bass summing)
+        val width = curWidth.coerceIn(0f, 2f)
         val sideGain = width
-        val midGain = if (width > 1f) (2f - width * 0.15f).coerceIn(0.7f, 1f) else 1f
+        val midGain = if (width > 1f) (1f - (width - 1f) * 0.15f).coerceIn(0.7f, 1f) else 1f
 
         // Linear True-Gain Pan Law (-1 = Full Left, 0 = Center, +1 = Full Right)
-        val bal = balance.coerceIn(-1f, 1f)
+        val bal = curBalance.coerceIn(-1f, 1f)
         val bL = if (bal > 0f) 1f - bal else 1f
         val bR = if (bal < 0f) 1f + bal else 1f
 
@@ -84,53 +81,43 @@ class StereoProcessor : BaseAudioProcessor() {
         val limit = inputBuffer.limit()
         var i = position
         while (i < limit) {
-            var l: Float
-            var r: Float
+            var procL: Float
+            var procR: Float
             if (is16Bit) {
-                l = inputBuffer.getShort(i).toFloat() / 32768f
-                r = inputBuffer.getShort(i + bytesPerSample).toFloat() / 32768f
+                procL = inputBuffer.getShort(i).toFloat() / 32768f
+                procR = inputBuffer.getShort(i + bytesPerSample).toFloat() / 32768f
             } else {
-                l = inputBuffer.getFloat(i)
-                r = inputBuffer.getFloat(i + bytesPerSample)
+                procL = inputBuffer.getFloat(i)
+                procR = inputBuffer.getFloat(i + bytesPerSample)
             }
 
             // ── 1. Dynamic Upward Clarity (Stereo-Linked) ────────────
-            var procL = l
-            var procR = r
-            if (clarity > 0f) {
+            if (curClarity > 0f) {
                 val maxAbs = maxOf(abs(procL), abs(procR))
-                peakEnv = if (maxAbs > peakEnv) maxAbs else peakEnv * 0.9995f
-                val boost = (peakEnv * clarity * 0.35f).coerceAtMost(0.4f)
+                peakEnv = if (maxAbs > peakEnv) maxAbs else peakEnv * peakDecay
+                val boost = (peakEnv * curClarity * 0.35f).coerceAtMost(0.4f)
                 procL *= (1f + boost)
                 procR *= (1f + boost)
             }
 
-            // ── 2. Elliptical EQ Sub Separation (Mono Bass below 80Hz) ─
-            lpBassL += alphaBass * (procL - lpBassL)
-            lpBassR += alphaBass * (procR - lpBassR)
+            // ── 2. Full-Spectrum True-Stereo Mid/Side Matrix ─────────
+            val mid = (procL + procR) * 0.5f
+            val side = (procL - procR) * 0.5f
 
-            val subMid = (lpBassL + lpBassR) * 0.5f // Centered mono sub
-            val hiL = procL - lpBassL
-            val hiR = procR - lpBassR
+            val procMid = mid * midGain
+            val procSide = side * sideGain
 
-            // ── 3. Constant-Power Mid/Side Stereo Stage Expansion ────
-            val midHi = (hiL + hiR) * 0.5f
-            val sideHi = (hiL - hiR) * 0.5f
+            var outL = procMid + procSide
+            var outR = procMid - procSide
 
-            val procMid = midHi * midGain
-            val procSide = sideHi * sideGain
-
-            var outL = subMid + procMid + procSide
-            var outR = subMid + procMid - procSide
-
-            // ── 4. Constant-Power Balance Pan ────────────────────────
-            if (balance != 0f) {
+            // ── 3. L/R Balance Pan ───────────────────────────────────
+            if (bal != 0f) {
                 outL *= bL
                 outR *= bR
             }
 
-            outL = outL.coerceIn(-1.15f, 1.15f)
-            outR = outR.coerceIn(-1.15f, 1.15f)
+            outL = outL.coerceIn(-1f, 1f)
+            outR = outR.coerceIn(-1f, 1f)
 
             if (is16Bit) {
                 outBuffer.putShort((outL * 32767f).toInt().coerceIn(-32768, 32767).toShort())
@@ -148,8 +135,6 @@ class StereoProcessor : BaseAudioProcessor() {
 
     override fun onFlush() {
         peakEnv = 0f
-        lpBassL = 0f
-        lpBassR = 0f
     }
 
     override fun onReset() {

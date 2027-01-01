@@ -35,10 +35,33 @@ class ExoCrossFadePlayer(context: Context) : AudioManagerPlayback(context), Play
     override var callbacks: PlaybackCallbacks? = null
     private var crossFadeDuration = PreferenceUtil.crossFadeDuration
     var isCrossFading = false
+    private var crossFadePrepareGeneration = 0
 
     init {
-        player1.callbacks = this
-        player2.callbacks = this
+        player1.callbacks = createPlayerCallbacks(CurrentPlayer.PLAYER_ONE)
+        player2.callbacks = createPlayerCallbacks(CurrentPlayer.PLAYER_TWO)
+    }
+
+    private fun createPlayerCallbacks(playerType: CurrentPlayer) = object : PlaybackCallbacks {
+        override fun onTrackWentToNext() {
+            // Handled by our own crossfade logic
+        }
+
+        override fun onTrackEnded() {
+            if (playerType == currentPlayerType) {
+                callbacks?.onTrackEnded()
+            }
+        }
+
+        override fun onTrackEndedWithCrossfade() {
+            // Not used here
+        }
+
+        override fun onPlayStateChanged() {
+            if (playerType == currentPlayerType) {
+                callbacks?.onPlayStateChanged()
+            }
+        }
     }
 
     override fun start(): Boolean {
@@ -59,9 +82,9 @@ class ExoCrossFadePlayer(context: Context) : AudioManagerPlayback(context), Play
     override fun release() {
         stop()
         cancelFade()
+        durationListener.release()
         player1.release()
         player2.release()
-        durationListener.stop()
     }
 
     override fun stop() {
@@ -112,8 +135,10 @@ class ExoCrossFadePlayer(context: Context) : AudioManagerPlayback(context), Play
         completion: (success: Boolean) -> Unit,
     ) {
         cancelFade()
+        crossFadePrepareGeneration++
         isCrossFading = false
         mIsInitialized = false
+        getNextPlayer().stop()
         getCurrentPlayer().setDataSource(song, force) { success ->
             mIsInitialized = success
             completion(success)
@@ -177,7 +202,7 @@ class ExoCrossFadePlayer(context: Context) : AudioManagerPlayback(context), Play
     }
 
     inner class DurationListener {
-        private val scope = CoroutineScope(Job() + Dispatchers.Default)
+        private val scope = CoroutineScope(Job() + Dispatchers.Main.immediate)
         private var job: Job? = null
 
         fun start() {
@@ -185,12 +210,12 @@ class ExoCrossFadePlayer(context: Context) : AudioManagerPlayback(context), Play
             job = scope.launch {
                 while (isActive) {
                     delay(500)
+                    if (!isPlaying || isCrossFading || crossFadeDuration <= 0) continue
                     val pos = position()
                     val dur = duration()
-                    if (dur > 0 && (dur - pos) <= crossFadeDuration * 1000 && !isCrossFading) {
-                        launch(Dispatchers.Main) {
-                            prepareAndStartCrossFade()
-                        }
+                    val fadeMs = crossFadeDuration * 1000
+                    if (dur > fadeMs && pos > 0 && (dur - pos) <= fadeMs) {
+                        prepareAndStartCrossFade()
                     }
                 }
             }
@@ -198,14 +223,21 @@ class ExoCrossFadePlayer(context: Context) : AudioManagerPlayback(context), Play
 
         fun stop() {
             job?.cancel()
+            job = null
+        }
+
+        fun release() {
+            stop()
+            scope.cancel()
         }
     }
 
     private fun prepareAndStartCrossFade() {
         val nextSong = MusicPlayerRemote.nextSong
         if (nextSong != null && nextSong != Song.emptySong) {
+            val generation = ++crossFadePrepareGeneration
             getNextPlayer().setDataSource(nextSong, true) { success ->
-                if (success) {
+                if (success && generation == crossFadePrepareGeneration && isPlaying && !isCrossFading) {
                     switchPlayer()
                 }
             }

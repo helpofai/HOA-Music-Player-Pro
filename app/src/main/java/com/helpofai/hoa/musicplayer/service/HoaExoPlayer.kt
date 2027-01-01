@@ -44,6 +44,7 @@ class HoaExoPlayer(context: Context) : AudioManagerPlayback(context), Player.Lis
     private val compressor = MultibandCompressorProcessor()
 
     private var player: ExoPlayer = createPlayer()
+    private var prepareListener: Player.Listener? = null
     override var callbacks: PlaybackCallbacks? = null
 
     override var isInitialized = false
@@ -61,12 +62,33 @@ class HoaExoPlayer(context: Context) : AudioManagerPlayback(context), Player.Lis
         bassBoostProcessor.strength = PreferenceUtil.bassStrength
         binauralProcessor.spatialStrength = PreferenceUtil.spatialStrength
         compressor.enabled = PreferenceUtil.compressorEnabled
-        player.setWakeMode(C.WAKE_MODE_LOCAL)
     }
 
     private fun createPlayer(): ExoPlayer {
         return ExoPlayer.Builder(context, createRenderersFactory())
             .build()
+            .apply {
+                setWakeMode(C.WAKE_MODE_LOCAL)
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                        .build(),
+                    false
+                )
+                playbackParameters = PlaybackParameters(
+                    playbackSpeed.coerceIn(0.1f, 4f),
+                    playbackPitch.coerceIn(0.1f, 4f)
+                )
+                addListener(this@HoaExoPlayer)
+            }
+    }
+
+    private fun clearPrepareListener() {
+        prepareListener?.let {
+            player.removeListener(it)
+            prepareListener = null
+        }
     }
 
     private fun createRenderersFactory(): DefaultRenderersFactory {
@@ -106,32 +128,30 @@ class HoaExoPlayer(context: Context) : AudioManagerPlayback(context), Player.Lis
         isInitialized = false
         val mediaItem = MediaItem.fromUri(song.uri)
         try {
-            Handler(Looper.getMainLooper()).post {
+            handler.post {
+                clearPrepareListener()
                 player.setMediaItem(mediaItem)
-                player.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(C.USAGE_MEDIA)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                        .build(),
-                    false
+                player.playbackParameters = PlaybackParameters(
+                    playbackSpeed.coerceIn(0.1f, 4f),
+                    playbackPitch.coerceIn(0.1f, 4f)
                 )
-                player.playbackParameters = PlaybackParameters(playbackSpeed, playbackPitch)
 
-                player.addListener(object : Player.Listener {
+                val listener = object : Player.Listener {
                     override fun onPlaybackStateChanged(state: Int) {
                         if (state == Player.STATE_READY) {
-                            player.removeListener(this)
+                            clearPrepareListener()
                             isInitialized = true
                             completion(true)
                         }
                     }
-                    
+
                     override fun onPlayerError(error: PlaybackException) {
-                        player.removeListener(this)
+                        clearPrepareListener()
                         completion(false)
                     }
-                })
-                player.addListener(this)
+                }
+                prepareListener = listener
+                player.addListener(listener)
                 player.prepare()
             }
         } catch (e: Exception) {
@@ -166,6 +186,7 @@ class HoaExoPlayer(context: Context) : AudioManagerPlayback(context), Player.Lis
      */
     override fun stop() {
         super.stop()
+        clearPrepareListener()
         player.stop()
         isInitialized = false
     }
@@ -175,6 +196,7 @@ class HoaExoPlayer(context: Context) : AudioManagerPlayback(context), Player.Lis
      */
     override fun release() {
         stop()
+        player.removeListener(this)
         player.release()
     }
 
@@ -195,7 +217,7 @@ class HoaExoPlayer(context: Context) : AudioManagerPlayback(context), Player.Lis
      * Checks whether the MultiPlayer is playing.
      */
     override val isPlaying: Boolean
-        get() = isInitialized && (player.isPlaying || player.playbackState == Player.STATE_ENDED)
+        get() = isInitialized && player.isPlaying
 
     /**
      * Gets the duration of the file.
@@ -286,9 +308,10 @@ class HoaExoPlayer(context: Context) : AudioManagerPlayback(context), Player.Lis
     override fun onPlayerError(error: PlaybackException) {
         logE(error)
         isInitialized = false
+        clearPrepareListener()
+        player.removeListener(this)
         player.release()
         player = createPlayer()
-        player.setWakeMode(C.WAKE_MODE_LOCAL)
         context.showToast(R.string.unplayable_file)
     }
 
@@ -302,7 +325,10 @@ class HoaExoPlayer(context: Context) : AudioManagerPlayback(context), Player.Lis
     override fun setCrossFadeDuration(duration: Int) {}
 
     override fun setPlaybackSpeedPitch(speed: Float, pitch: Float) {
-        player.playbackParameters = PlaybackParameters(speed, pitch)
+        player.playbackParameters = PlaybackParameters(
+            speed.coerceIn(0.1f, 4f),
+            pitch.coerceIn(0.1f, 4f)
+        )
     }
 
     private val handler = Handler(Looper.getMainLooper())

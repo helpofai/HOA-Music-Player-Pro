@@ -13,6 +13,7 @@ import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -29,8 +30,8 @@ import kotlin.math.sin
 @UnstableApi
 class NoiseCancellationProcessor : BaseAudioProcessor() {
 
-    var enabled: Boolean = false
-    var strength: Float = 0.5f
+    @Volatile var enabled: Boolean = false
+    @Volatile var strength: Float = 0.5f
         set(value) { field = value.coerceIn(0f, 1f) }
 
     // ── 1. 2nd-Order Butterworth High-Pass Filter @ 30Hz ────────────
@@ -43,6 +44,8 @@ class NoiseCancellationProcessor : BaseAudioProcessor() {
     private var hissLpfL = 0f; private var hissLpfR = 0f
     private var alphaHiss = 0f
     private var hissEnv = 0f
+    private var hissAtt = 0.15f
+    private var hissRel = 0.002f
 
     // ── 3. Downward Expander / Smart Noise Gate (Stereo-Linked) ──────
     private var gateEnv = 0f
@@ -75,6 +78,9 @@ class NoiseCancellationProcessor : BaseAudioProcessor() {
         val fHiss = 7500f
         val dt = 1f / fs
         alphaHiss = (dt / (1f / (2f * PI.toFloat() * fHiss) + dt)).coerceIn(0f, 1f)
+        // Sample-rate-independent de-hiss envelope (~0.15ms attack, ~11ms release)
+        hissAtt = (1f - exp(-1f / (0.00015f * fs))).coerceIn(0.01f, 1f)
+        hissRel = (1f - exp(-1f / (0.011f * fs))).coerceIn(0.0001f, 1f)
 
         return inputAudioFormat
     }
@@ -140,7 +146,7 @@ class NoiseCancellationProcessor : BaseAudioProcessor() {
             val highsR = hpOutR - hissLpfR
 
             val maxHighs = maxOf(abs(highsL), abs(highsR))
-            hissEnv += (if (maxHighs > hissEnv) 0.15f else 0.002f) * (maxHighs - hissEnv)
+            hissEnv += (if (maxHighs > hissEnv) hissAtt else hissRel) * (maxHighs - hissEnv)
 
             val hissAtten = if (hissEnv < hissThreshold) {
                 val ratio = (hissEnv / hissThreshold).coerceIn(0.1f, 1f)
@@ -169,8 +175,8 @@ class NoiseCancellationProcessor : BaseAudioProcessor() {
             // Smooth gain envelope transition (no clicks or zipper noise)
             gateGain += (if (targetGain < gateGain) rel else att) * (targetGain - gateGain)
 
-            val outL = (deHissedL * gateGain).coerceIn(-1.15f, 1.15f)
-            val outR = (deHissedR * gateGain).coerceIn(-1.15f, 1.15f)
+            val outL = (deHissedL * gateGain).coerceIn(-1f, 1f)
+            val outR = (deHissedR * gateGain).coerceIn(-1f, 1f)
 
             if (is16Bit) {
                 outBuffer.putShort((outL * 32767f).toInt().coerceIn(-32768, 32767).toShort())
